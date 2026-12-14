@@ -232,6 +232,7 @@ def run_chess_agent() -> None:
 
     model = _model(args.model)
     from assignment.chess_sandbox import ChessSandbox
+    from assignment.agent.chess_agent import ChessAgent
     with ChessSandbox(
         task=args.task,
         patch=patch,
