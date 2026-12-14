@@ -99,10 +99,13 @@ def metrics_for_run(trace: dict, result: dict) -> dict:
             continue
         # The following prompt replays the assistant's tool observations.
         # Check the new suffix, not older errors already in the transcript.
-        before = prompts[idx]
         after = prompts[idx + 1]
-        new = after[len(before):] if after[:len(before)] == before else []
-        tool_replies = [m for m in new if m.get("role") == "tool"]
+        # The next prompt may have compacted its prefix. The newest complete
+        # assistant/tool pair remains present by the compaction contract;
+        # inspect only its tool replies so reused call IDs are safe.
+        assistant_positions = [i for i, m in enumerate(after) if m.get("role") == "assistant"]
+        tail = after[assistant_positions[-1] + 1:] if assistant_positions else []
+        tool_replies = [m for m in tail if m.get("role") == "tool"]
         for move in move_calls:
             matched = [m for m in tool_replies if m.get("tool_call_id") == move.get("id")]
             if matched and "<chess_error>" in str(matched[0].get("content", "")):
