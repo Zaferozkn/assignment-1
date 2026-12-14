@@ -251,9 +251,13 @@ def run_chess_agent() -> None:
             programmatic_tools=args.programmatic_tools,
             include_legal_moves=not args.omit_legal_moves,
         )
-        agent.run()
-
-    args.result.parent.mkdir(parents=True, exist_ok=True)
-    args.result.write_text(json.dumps(agent.last_state, indent=2))
-    print(f"Result: {args.result}")
-    print(f"Trajectory: {trajectory}")
+        try:
+            agent.run()
+        finally:
+            # An interrupted / step-limited game is still a real experiment:
+            # preserve its last authoritative server state, without claiming
+            # it reached a terminal position.
+            args.result.parent.mkdir(parents=True, exist_ok=True)
+            args.result.write_text(json.dumps(agent.last_state, indent=2))
+            print(f"Result: {args.result}; game_over={agent.last_state.get('game_over')}")
+            print(f"Trajectory: {trajectory}")
