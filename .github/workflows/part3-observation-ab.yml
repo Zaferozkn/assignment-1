@@ -33,6 +33,7 @@ jobs:
         run: |
           uv sync --all-groups --locked
           uv run python -m py_compile scripts/run_chess_experiments.py
+          uv run python -c 'from assignment.agent.chess_agent import ChessAgent; print("Chess CLI import OK")'
       - name: Run four real model / observation conditions in order with budget guards
         id: real_experiments
         continue-on-error: true
@@ -82,3 +83,23 @@ jobs:
           git fetch origin chatgpt/complete-agent-assignment
           git rebase origin/chatgpt/complete-agent-assignment
           git push origin HEAD:chatgpt/complete-agent-assignment
+      - name: Require all four authentic comparison outputs
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path('artifacts')
+          for model in ('deepseek','gpt-oss'):
+              for mode in ('no-legal-moves','legal-moves'):
+                  base='part3-'+mode+'-'+model
+                  for file in (base+'.json',base+'-result.json'):
+                      p=root/file
+                      assert p.is_file() and p.stat().st_size, f'Missing real evidence: {p}'
+                      x=json.loads(p.read_text())
+                      assert isinstance(x,dict), f'Unexpected content in {p}'
+                  t=json.loads((root/(base+'.json')).read_text())
+                  assert t.get('responses'), f'No model calls in {base}'
+          assert (root/'observation-experiment.md').is_file(), 'Missing comparison analysis'
+          print('All four experiments have real response records, states, and comparative report.')
+          PY
