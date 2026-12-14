@@ -105,6 +105,11 @@ class ChessAgent(Agent):
     def format_state(self, state: dict[str, Any]) -> str:
         return format_chess_state(state, include_legal_moves=self.include_legal_moves)
 
+    def should_continue_after_text_response(self) -> bool:
+        # The coding agent may submit a final text answer; the chess agent
+        # must keep acting until the authoritative server reports game_over.
+        return not bool(self.last_state.get("game_over"))
+
     def execute_tool_calls(self, tool_calls: list[dict[str, Any]]) -> list[dict[str, str]]:
         observations: list[dict[str, str]] = []
         live_move_used = False
