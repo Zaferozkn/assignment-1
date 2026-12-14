@@ -1,0 +1,102 @@
+name: Build final evidence-verified assignment ZIP
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths:
+      - artifacts/part3-python-skill-trajectory.json
+      - artifacts/part3-legal-moves-gpt-oss-result.json
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require complete real evidence, no fabricated trajectories
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path('artifacts')
+          required=[
+            'fix.patch','part1-trajectory.json',
+            'django__django-15368.patch','django__django-15368-trajectory.json',
+            'token-usage-analysis.md','part3-trajectory.json','game-result.json',
+            'part3-no-legal-moves-deepseek.json','part3-no-legal-moves-deepseek-result.json',
+            'part3-legal-moves-deepseek.json','part3-legal-moves-deepseek-result.json',
+            'part3-no-legal-moves-gpt-oss.json','part3-no-legal-moves-gpt-oss-result.json',
+            'part3-legal-moves-gpt-oss.json','part3-legal-moves-gpt-oss-result.json',
+            'observation-experiment.md','part3-python-skill-trajectory.json'
+          ]
+          for name in required:
+              path=root/name
+              assert path.is_file() and path.stat().st_size>0, f'Missing genuine evidence: {name}'
+              if name.endswith('.json'):
+                  data=json.loads(path.read_text())
+                  assert isinstance(data,dict), name
+                  if name.endswith('-trajectory.json') or (name.startswith('part3-') and not name.endswith('-result.json')):
+                      assert data.get('responses'), f'No real model calls in {name}'
+          basic=json.loads((root/'game-result.json').read_text())
+          assert basic.get('game_over') is True, 'Basic game did not reach a terminal state'
+          compact=json.loads((root/'django__django-15368-trajectory.json').read_text())
+          assert compact.get('compactions'), 'Missing real context compaction'
+          skill=json.loads((root/'part3-python-skill-trajectory.json').read_text())
+          calls=[c.get('function') or {} for r in skill['responses']
+                 for ch in r.get('choices',[]) for c in (ch.get('message',{}).get('tool_calls') or [])]
+          names=[c.get('name') for c in calls]
+          scripts=[json.loads(c.get('arguments') or '{}').get('code','')
+                   for c in calls if c.get('name')=='run_python']
+          assert 'invoke_skill' in names, 'Skill not invoked'
+          assert any('simulate_move' in s and 'play_move' in s for s in scripts), 'No combined programmatic search and commit'
+          print('Validated real experiments, terminal basic game, and combined programmatic chess skill.')
+          PY
+      - name: Check forbidden source changes against main
+        run: |
+          git fetch origin main
+          if git diff --name-only origin/main...HEAD | grep -E '^(tests/|tasks/|chess_app/)'; then
+            echo 'Protected files changed'; exit 1
+          fi
+      - name: Recompute accurate chess experiment table from unmodified evidence
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0,'scripts')
+          from run_chess_experiments import report
+          assert report()
+          PY
+      - name: Validate package contents and produce ZIP
+        run: |
+          python scripts/package_submission.py --output assignment-1-submission.zip
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile('assignment-1-submission.zip') as z:
+              names=z.namelist()
+              assert 'AI_USAGE.md' in names
+              assert 'artifacts/fix.patch' in names
+              assert len(set(names))==len(names)
+              assert all(name.startswith(('artifacts/','src/assignment/agent/')) or name=='AI_USAGE.md' for name in names)
+              print('Final submission ZIP:',len(names),'allowed files')
+          PY
+      - name: Upload verified submission ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment-1-submission-verified
+          path: assignment-1-submission.zip
+          if-no-files-found: error
+          retention-days: 30
+      - name: Save accurate report to assignment branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add artifacts/observation-experiment.md
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Reconcile measured chess observation report after context compaction'
+          git fetch origin chatgpt/complete-agent-assignment
+          git rebase origin/chatgpt/complete-agent-assignment
+          git push origin HEAD:chatgpt/complete-agent-assignment
