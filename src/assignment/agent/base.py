@@ -288,6 +288,24 @@ class Agent:
                 self.messages.append(action)
                 calls = action.get("tool_calls") or []
                 if not calls:
+                    if self.should_continue_after_text_response():
+                        # A model may exhaust its completion budget before it
+                        # emits a tool call. Domain-specific interactive tasks
+                        # can request another action without copying this loop.
+                        # Discard the incomplete assistant turn from the active
+                        # transcript; it is still preserved in api_responses.
+                        self.messages.pop()
+                        reminder = (
+                            "The environment task is still active. Do not end "
+                            "or describe a move. Immediately call the correct "
+                            "action tool with a legal move, based on the latest "
+                            "observed state. Keep the answer brief."
+                        )
+                        if self.messages and self.messages[-1].get("role") == "user" and self.messages[-1].get("content") == reminder:
+                            self.messages[-1] = {"role": "user", "content": reminder}
+                        else:
+                            self.messages.append({"role": "user", "content": reminder})
+                        continue
                     self.finished = True
                     break
                 observations = self.execute_tool_calls(calls)
@@ -304,6 +322,10 @@ class Agent:
                 stop = getattr(self.env, "stop", None)
                 if callable(stop):
                     stop()
+
+    def should_continue_after_text_response(self) -> bool:
+        """Hook for interactive tasks whose environment has not reached a terminal state."""
+        return False
 
     def execute_tool_calls(self, tool_calls: list[dict[str, Any]]) -> list[dict[str, str]]:
         raise NotImplementedError
