@@ -31,7 +31,9 @@ jobs:
         with:
           enable-cache: true
       - name: Install locked dependencies
-        run: uv sync --all-groups --locked
+        run: |
+          uv sync --all-groups --locked
+          uv run python -c 'from assignment.cli import run_chess_agent; from assignment.agent.chess_agent import ChessAgent; print("Chess CLI imports OK")'
       - name: Play real basic chess game
         id: basic
         continue-on-error: true
@@ -85,3 +87,20 @@ jobs:
           git fetch origin chatgpt/complete-agent-assignment
           git rebase origin/chatgpt/complete-agent-assignment
           git push origin HEAD:chatgpt/complete-agent-assignment
+      - name: Require real chess game and programmatic skill evidence
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path('artifacts')
+          for name in ['part3-trajectory.json','game-result.json','part3-python-skill-trajectory.json']:
+              assert (root/name).is_file(), f'Missing actual artifact: {name}'
+          state=json.loads((root/'game-result.json').read_text())
+          trace=json.loads((root/'part3-python-skill-trajectory.json').read_text())
+          names=[c.get('function',{}).get('name') for r in trace.get('responses',[])
+                 for ch in r.get('choices',[]) for c in (ch.get('message',{}).get('tool_calls') or [])]
+          print('Basic game_over:',state.get('game_over'),'skill tool calls:',names)
+          assert state.get('game_over') is True, 'Basic chess did not finish'
+          assert 'invoke_skill' in names and 'run_python' in names, 'Missing actual skill / programmatic tool usage'
+          PY
