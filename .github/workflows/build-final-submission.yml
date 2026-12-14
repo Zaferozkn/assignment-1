@@ -6,6 +6,7 @@ on:
     paths:
       - artifacts/part3-python-skill-trajectory.json
       - artifacts/part3-legal-moves-gpt-oss-result.json
+      - artifacts/game-result.json
 
 permissions:
   contents: write
