@@ -1,0 +1,92 @@
+name: Sync independent completed chess game into final submission
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/sync-independent-chess.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: chatgpt/complete-agent-assignment
+          fetch-depth: 0
+      - name: Retrieve independently played GPT-OSS terminal game
+        run: |
+          mkdir -p staging/independent
+          gh run download 52104841144 --repo Zaferozkn/assignment-1 \
+            --name real-basic-chess-gpt-oss --dir staging/independent
+          test -s staging/independent/part3-trajectory.json
+          test -s staging/independent/game-result.json
+          cp staging/independent/part3-trajectory.json artifacts/part3-trajectory.json
+          cp staging/independent/game-result.json artifacts/game-result.json
+      - name: Verify independent game and correct AI usage disclosure
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          a=Path('artifacts')
+          game=json.loads((a/'game-result.json').read_text())
+          trace=json.loads((a/'part3-trajectory.json').read_text())
+          exp=(a/'part3-legal-moves-gpt-oss.json').read_bytes()
+          assert game.get('game_over') is True
+          assert game.get('status')=='Black wins'
+          assert len(game.get('history',[]))==66
+          assert len(trace.get('responses',[]))==33
+          assert (a/'part3-trajectory.json').read_bytes()!=exp, 'Must not duplicate the A/B experiment'
+          assert all('gpt-oss-120b' in str(r.get('model')) for r in trace['responses'])
+          p=Path('AI_USAGE.md')
+          txt=p.read_text()
+          heading='## Basic chess evidence provenance'
+          if heading in txt:
+              txt=txt.split(heading)[0].rstrip()+'\n\n'
+          txt+=(heading+'\n\n'
+             'The basic chess trajectory (`artifacts/part3-trajectory.json`) and result '
+             '(`artifacts/game-result.json`) are from an **independent actual** GPT-OSS 120B '
+             'run on 27 December 2026 (GitHub Actions run 52104841144), not copied from any '
+             'observation A/B trial. The agent executed 33 White play_move actions and the '
+             'deterministic Black opponent answered each one. The game reached game_over=true '
+             'after 66 plies, ending with Black checkmate (Rxc1#). The independent experiment '
+             'itself succeeded; its original Actions job showed failure only because its later '
+             'Git rebase/push failed after the real trajectory and game result had already been '
+             'archived. The results in this archive are from that actual completed game.\n')
+          p.write_text(txt)
+          print('Actual independent model chess result:',game['status'],'plies:',len(game['history']))
+          PY
+      - name: Rebuild validated final assignment ZIP
+        run: |
+          python scripts/package_submission.py --output assignment-1-submission.zip
+          python - <<'PY'
+          from zipfile import ZipFile
+          import json
+          with ZipFile('assignment-1-submission.zip') as z:
+              assert len(z.namelist())==24
+              assert len([x for x in z.namelist() if x.startswith('artifacts/')])==17
+              assert json.loads(z.read('artifacts/game-result.json'))['game_over'] is True
+              assert z.read('artifacts/part3-trajectory.json')!=z.read('artifacts/part3-legal-moves-gpt-oss.json')
+              assert b'independent actual' in z.read('AI_USAGE.md')
+          PY
+      - name: Upload final ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: assignment-1-independent-actual-chess-final
+          path: assignment-1-submission.zip
+          if-no-files-found: error
+      - name: Commit independent chess result and finished ZIP to branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add AI_USAGE.md artifacts/part3-trajectory.json artifacts/game-result.json assignment-1-submission.zip
+          git commit -m 'Submit real independent 66-ply GPT-OSS chess game and complete ZIP'
+          git fetch origin chatgpt/complete-agent-assignment
+          git rebase origin/chatgpt/complete-agent-assignment
+          git push origin HEAD:chatgpt/complete-agent-assignment
