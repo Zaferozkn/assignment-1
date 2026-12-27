@@ -130,7 +130,7 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add assignment-1-submission.zip
+          git add assignment-1-submission.zip AI_USAGE.md artifacts/part3-trajectory.json artifacts/game-result.json artifacts/observation-experiment.md
           git commit -m 'Package completed assignment with transparent shared real-game provenance'
           for attempt in 1 2 3; do
             git fetch origin chatgpt/complete-agent-assignment
