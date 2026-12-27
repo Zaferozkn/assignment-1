@@ -11,3 +11,7 @@ The assignment was developed with AI assistance. This disclosure describes the t
 All experimental files labeled as trajectories or results must be derived from actual executions; missing/failed experiments are not to be replaced with fabricated evidence. Passing tests or producing a patch is reported only after successful evaluation.
 
 No API keys, tokens, or other credentials are committed to this repository or included in the submission archive. Secrets are configured in GitHub Actions.
+
+## Basic chess evidence provenance
+
+The basic-game trajectory (`artifacts/part3-trajectory.json`) and result (`artifacts/game-result.json`) are byte-for-byte copies of the actual terminal GPT-OSS legal-moves observation A/B run. This is one real game reused as evidence for both requirements; it is not an additional independent completed trial. Independent DeepSeek basic-run attempts did not reach game_over, so their unfinished records were not misrepresented as completed games.
