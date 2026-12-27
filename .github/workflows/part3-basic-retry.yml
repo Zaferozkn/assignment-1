@@ -1,4 +1,4 @@
-name: Finish real basic chess game with truncated-response recovery
+name: Finish real basic chess game with GPT-OSS
 
 on:
   push:
@@ -33,24 +33,37 @@ jobs:
         run: |
           uv sync --all-groups --locked
           uv run python -c 'from assignment.agent.chess_agent import ChessAgent; from assignment.cli import run_chess_agent'
-      - name: Continue playing despite truncated text-only replies
+      - name: Guard remaining OpenRouter key limit
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          key=os.environ['OPENAI_API_KEY']
+          req=urllib.request.Request('https://openrouter.ai/api/v1/key',headers={'Authorization':'Bearer '+key})
+          with urllib.request.urlopen(req,timeout=20) as res:
+              data=json.load(res).get('data',{})
+          remaining=data.get('limit_remaining')
+          print('Remaining OpenRouter key limit, USD:',remaining)
+          if remaining is not None and float(remaining)<0.35:
+              raise SystemExit('Insufficient remaining API key limit')
+          PY
+      - name: Run a fresh GPT-OSS chess game to actual terminal state
         id: play
         continue-on-error: true
         run: |
           uv run assignment-play-chess \
-            --model deepseek/deepseek-v4-flash-0731 \
+            --model openai/gpt-oss-120b \
             --task tasks/chess-terminal-move \
             --patch artifacts/fix.patch \
-            --step-limit 150 \
+            --step-limit 110 \
             --compact-threshold-tokens 8000 \
-            --sandbox-timeout 1800 \
+            --sandbox-timeout 1500 \
             --trajectory artifacts/part3-trajectory.json \
             --result artifacts/game-result.json
       - name: Archive actual run independently of successful termination
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: real-basic-chess-continuation
+          name: real-basic-chess-gpt-oss
           path: |
             artifacts/part3-trajectory.json
             artifacts/game-result.json
@@ -70,7 +83,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add artifacts/part3-trajectory.json artifacts/game-result.json
-          git commit -m 'Save true game-over chess agent trace and terminal state'
+          git commit -m 'Save verified GPT-OSS basic chess game and real terminal state'
           for attempt in 1 2 3; do
             git fetch origin chatgpt/complete-agent-assignment
             git rebase origin/chatgpt/complete-agent-assignment
