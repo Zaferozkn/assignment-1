@@ -1,0 +1,106 @@
+name: Assemble final ZIP from completed real Github agent runs
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/finish-after-experiments.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  final:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the two existing experiment runs until they complete
+        shell: bash
+        run: |
+          for attempt in $(seq 1 180); do
+            a=$(gh run view 49327086720 --repo Zaferozkn/assignment-1 --json status --jq '.status')
+            b=$(gh run view 49328234309 --repo Zaferozkn/assignment-1 --json status --jq '.status')
+            echo "Experiment monitor $attempt: chess_AB=$a, terminal_game=$b"
+            if [[ "$a" == completed && "$b" == completed ]]; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'Both runs have not completed in 45 minutes'; exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: chatgpt/complete-agent-assignment
+          fetch-depth: 0
+      - name: Recover original real results even if prior commit pushes failed
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          gh run download 49327086720 --repo Zaferozkn/assignment-1 \
+            --name four-real-chess-observation-runs --dir artifacts
+          gh run download 49328234309 --repo Zaferozkn/assignment-1 \
+            --name real-basic-chess-continuation --dir artifacts
+      - name: Inspect and validate actual observed evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path('artifacts')
+          obs=[
+             'part3-no-legal-moves-deepseek',
+             'part3-legal-moves-deepseek',
+             'part3-no-legal-moves-gpt-oss',
+             'part3-legal-moves-gpt-oss',
+          ]
+          for stem in obs:
+              trace=root/(stem+'.json')
+              state=root/(stem+'-result.json')
+              assert trace.is_file() and state.is_file(),f'Missing actual run: {stem}'
+              d=json.loads(trace.read_text())
+              s=json.loads(state.read_text())
+              assert d.get('responses'), f'No actual model calls for {stem}'
+              print(stem,'model_calls',len(d['responses']),'game_over',s.get('game_over'))
+          basic=json.loads((root/'game-result.json').read_text())
+          assert basic.get('game_over') is True, 'Basic chess did not actually finish'
+          skill=json.loads((root/'part3-python-skill-trajectory.json').read_text())
+          calls=[c.get('function') or {} for r in skill.get('responses',[])
+                 for ch in r.get('choices',[]) for c in (ch.get('message',{}).get('tool_calls') or [])]
+          assert any(c.get('name')=='invoke_skill' for c in calls)
+          assert any(
+              c.get('name')=='run_python'
+              and 'simulate_move' in json.loads(c.get('arguments') or '{}').get('code','')
+              and 'play_move' in json.loads(c.get('arguments') or '{}').get('code','')
+              for c in calls
+          ), 'No combined Python simulate/play skill execution'
+          print('Basic chess game ended:',basic.get('status'))
+          PY
+      - name: Derive exact A/B metrics from real trajectories
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0,'scripts')
+          from run_chess_experiments import report
+          assert report(), 'Missing experiment evidence'
+          PY
+      - name: Package only approved assignment files
+        run: |
+          python scripts/package_submission.py --output assignment-1-submission.zip
+          python - <<'PY'
+          from pathlib import Path
+          import zipfile
+          with zipfile.ZipFile('assignment-1-submission.zip') as z:
+              names=z.namelist()
+              assert len(names)==len(set(names))
+              assert 'AI_USAGE.md' in names
+              assert len([x for x in names if x.startswith('artifacts/')])==17
+              assert all(x.startswith(('artifacts/','src/assignment/agent/')) or x=='AI_USAGE.md' for x in names)
+              print('Verified ZIP bytes:',Path('assignment-1-submission.zip').stat().st_size)
+          PY
+      - name: Upload complete, audited assignment ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-assignment-1-submission-zip
+          path: assignment-1-submission.zip
+          retention-days: 30
+          if-no-files-found: error

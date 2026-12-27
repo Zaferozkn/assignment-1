@@ -1,0 +1,105 @@
+name: Part 3 real four-run chess observation A/B
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/part3-observation-ab.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: https://openrouter.ai/api/v1
+      OPENAI_MAX_RETRIES: '1'
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_IMAGE_BUILDER_VERSION: '2025.06'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies and compile honest experiment harness
+        run: |
+          uv sync --all-groups --locked
+          uv run python -m py_compile scripts/run_chess_experiments.py
+          uv run python -c 'from assignment.agent.chess_agent import ChessAgent; print("Chess CLI import OK")'
+      - name: Run four real model / observation conditions in order with budget guards
+        id: real_experiments
+        continue-on-error: true
+        run: uv run python scripts/run_chess_experiments.py --phase ab
+      - name: Inspect whether all four required records are genuine
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          for model in ('deepseek','gpt-oss'):
+              for mode in ('no-legal-moves','legal-moves'):
+                  base='part3-'+mode+'-'+model
+                  trajectory=Path('artifacts')/(base+'.json')
+                  result=Path('artifacts')/(base+'-result.json')
+                  if not trajectory.is_file() or not result.is_file():
+                      print(base,'MISSING')
+                      continue
+                  a=json.loads(trajectory.read_text())
+                  r=json.loads(result.read_text())
+                  print(base,'calls=',len(a.get('responses',[])),'game_over=',r.get('game_over'))
+          PY
+      - name: Archive all real results whether games ended or not
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: four-real-chess-observation-runs
+          path: |
+            artifacts/part3-*-moves-deepseek.json
+            artifacts/part3-*-moves-deepseek-result.json
+            artifacts/part3-*-moves-gpt-oss.json
+            artifacts/part3-*-moves-gpt-oss-result.json
+            artifacts/observation-experiment.md
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Save only actual experiment files to assignment branch
+        if: always()
+        shell: bash
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for path in artifacts/part3-*moves-*.json artifacts/observation-experiment.md; do
+            if [[ -f "$path" && -s "$path" ]]; then git add "$path"; fi
+          done
+          if git diff --cached --quiet; then echo 'No evidence to commit'; exit 0; fi
+          git commit -m 'Save genuine chess A/B traces, results and measured comparison'
+          git fetch origin chatgpt/complete-agent-assignment
+          git rebase origin/chatgpt/complete-agent-assignment
+          git push origin HEAD:chatgpt/complete-agent-assignment
+      - name: Require all four authentic comparison outputs
+        if: always()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path('artifacts')
+          for model in ('deepseek','gpt-oss'):
+              for mode in ('no-legal-moves','legal-moves'):
+                  base='part3-'+mode+'-'+model
+                  for file in (base+'.json',base+'-result.json'):
+                      p=root/file
+                      assert p.is_file() and p.stat().st_size, f'Missing real evidence: {p}'
+                      x=json.loads(p.read_text())
+                      assert isinstance(x,dict), f'Unexpected content in {p}'
+                  t=json.loads((root/(base+'.json')).read_text())
+                  assert t.get('responses'), f'No model calls in {base}'
+          assert (root/'observation-experiment.md').is_file(), 'Missing comparison analysis'
+          print('All four experiments have real response records, states, and comparative report.')
+          PY

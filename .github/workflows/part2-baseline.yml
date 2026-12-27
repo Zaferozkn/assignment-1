@@ -1,0 +1,146 @@
+name: Part 2 real Django baseline (no compaction)
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/part2-baseline.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: https://openrouter.ai/api/v1
+      OPENAI_MODEL: deepseek/deepseek-v4-flash-0731
+      OPENAI_MAX_RETRIES: '1'
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_IMAGE_BUILDER_VERSION: '2025.06'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --all-groups --locked
+      - name: Confirm capped OpenRouter balance before costly model run
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request
+          key=os.environ['OPENAI_API_KEY']
+          req=urllib.request.Request('https://openrouter.ai/api/v1/key',headers={'Authorization':'Bearer '+key})
+          with urllib.request.urlopen(req,timeout=20) as res:
+              data=json.load(res).get('data',{})
+          remaining=data.get('limit_remaining')
+          print('API key limit remaining (USD):',remaining if remaining is not None else 'not specified')
+          if remaining is not None and remaining<0.5:
+              raise SystemExit('Budget guard: under $0.50 remaining')
+          PY
+      - name: Run non-compacted Django agent; separate evidence files
+        run: |
+          uv run assignment-swebench-agent django__django-15368 \
+            --model deepseek/deepseek-v4-flash-0731 \
+            --step-limit 45 \
+            --skills-path tasks/code-skills \
+            --trajectory artifacts/django__django-15368-baseline-trajectory.json \
+            --patch-output artifacts/django__django-15368-baseline.patch
+      - name: Verify no compaction and evaluate baseline patch
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          d=json.loads(Path('artifacts/django__django-15368-baseline-trajectory.json').read_text())
+          assert d.get('responses'), 'Missing model responses'
+          assert not d.get('compactions'), 'Unexpected compaction in baseline'
+          print('Baseline agent action calls:',len(d['responses']))
+          PY
+          uv run python scripts/evaluate_swebench.py django__django-15368 --patch artifacts/django__django-15368-baseline.patch -v
+      - name: Preserve real baseline even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: django-baseline-real-run
+          path: |
+            artifacts/django__django-15368-baseline-trajectory.json
+            artifacts/django__django-15368-baseline.patch
+          if-no-files-found: warn
+      - name: Commit verified baseline and measured comparison to the branch
+        if: success()
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          out=Path('artifacts')
+          compact=json.loads((out/'django__django-15368-trajectory.json').read_text())
+          baseline=json.loads((out/'django__django-15368-baseline-trajectory.json').read_text())
+          def usage(d):
+              calls=d.get('responses',[])
+              values=[r.get('usage') or {} for r in calls]
+              return {
+                'calls':len(calls),
+                'prompt_tokens':sum(int(x.get('prompt_tokens') or 0) for x in values),
+                'completion_tokens':sum(int(x.get('completion_tokens') or 0) for x in values),
+                'total_tokens':sum(int(x.get('total_tokens') or 0) for x in values),
+                'compaction_events':len(d.get('compactions',[]))
+              }
+          a,b=usage(compact),usage(baseline)
+          events=compact.get('compactions',[])
+          lines=[
+            '# Django SWE-bench context compaction: measured token usage',
+            '',
+            'Instance: `django__django-15368`. Model: `deepseek/deepseek-v4-flash-0731`.',
+            'Both experiments ran the same task and submission skill. This report uses real logged API usage (not estimates).',
+            '',
+            '| Metric | With 6,000-token compaction | Without compaction |',
+            '|---|---:|---:|',
+          ]
+          for label,key in [('ReAct action requests','calls'),('Prompt tokens (action requests)','prompt_tokens'),('Completion tokens (action requests)','completion_tokens'),('Total tokens (action requests)','total_tokens'),('Compaction events','compaction_events')]:
+              lines.append(f"| {label} | {a[key]} | {b[key]} |")
+          lines.extend([
+            '',
+            'The compacted action-request usage excludes extra tokens consumed by separate compaction calls.',
+            'Those summary-generation tokens are recorded in the compaction events and counted below.',
+          ])
+          comp_sum_prompt=sum(int((e.get('compaction_response') or {}).get('usage',{}).get('prompt_tokens') or 0) for e in events)
+          comp_sum_completion=sum(int((e.get('compaction_response') or {}).get('usage',{}).get('completion_tokens') or 0) for e in events)
+          lines.extend([
+            '',
+            f'- Additional summary API usage: {comp_sum_prompt} prompt + {comp_sum_completion} completion = {comp_sum_prompt+comp_sum_completion} tokens.',
+            f'- Compacted all-in usage: {a["total_tokens"]+comp_sum_prompt+comp_sum_completion} tokens; full-context baseline: {b["total_tokens"]} tokens.',
+            '- Compaction count: '+str(len(events))+'.',
+          ])
+          for i,e in enumerate(events,1):
+              lines.append(f'- Compaction {i}: estimated active prompt tokens {e.get("estimated_tokens_before")} → {e.get("estimated_tokens_after")}.')
+          delta=(a['total_tokens']+comp_sum_prompt+comp_sum_completion)-b['total_tokens']
+          lines.extend([
+            '',
+            '## Interpretation',
+            '',
+            f'Total measured token difference (compacted minus baseline): {delta:+d} tokens.',
+            'Compaction limits later prompt size by replacing old actions and observations with a factual working memory, while preserving the original instructions and recent tool exchange. It adds a separate model-summary call and its own tokens. The benefit depends on trajectory length: shorter runs can pay more for summarization than they save, while long histories can avoid repeated large prompts.',
+            'A different number of agent steps or tool choices can also dominate the total; these are stochastic experiments, not identical action traces. Compacting may omit useful details and risk worse decisions, while full context preserves more evidence but can become expensive or exceed the context window.',
+            '',
+            '## Provenance',
+            '',
+            '- `artifacts/django__django-15368-trajectory.json` — compacted run.',
+            '- `artifacts/django__django-15368-baseline-trajectory.json` — non-compacted run.',
+            '- Both patches were evaluated against the published Django testbed in GitHub Actions.',
+          ])
+          (out/'token-usage-analysis.md').write_text('\n'.join(lines)+'\n')
+          print('\n'.join(lines[:13]))
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add artifacts/django__django-15368-baseline-trajectory.json artifacts/django__django-15368-baseline.patch artifacts/token-usage-analysis.md
+          git commit -m 'Save real noncompacted SWE-bench baseline and measured token comparison'
+          git push origin HEAD:chatgpt/complete-agent-assignment

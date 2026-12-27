@@ -1,0 +1,110 @@
+name: Recover verified Django baseline artifact and measured analysis
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/import-django-baseline.yml]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: chatgpt/complete-agent-assignment
+      - name: Retrieve successful real agent test evidence from prior GitHub Action
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts
+          gh run download 49326256041 --repo Zaferozkn/assignment-1 \
+            --name django-baseline-real-run --dir artifacts
+      - name: Validate baseline and write report from genuine recorded tokens
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          root=Path('artifacts')
+          compact=json.loads((root/'django__django-15368-trajectory.json').read_text())
+          baseline=json.loads((root/'django__django-15368-baseline-trajectory.json').read_text())
+          assert (root/'django__django-15368-baseline.patch').stat().st_size > 0
+          assert not baseline.get('compactions'), 'Baseline unexpectedly compacted'
+          events=compact.get('compactions', [])
+          assert events and any(e['estimated_tokens_after']<e['estimated_tokens_before'] for e in events)
+
+          def usage(x):
+              rows=[r.get('usage') or {} for r in x['responses']]
+              return {
+                  'calls':len(rows),
+                  'prompt':sum(int(u.get('prompt_tokens') or 0) for u in rows),
+                  'completion':sum(int(u.get('completion_tokens') or 0) for u in rows),
+                  'total':sum(int(u.get('total_tokens') or 0) for u in rows)
+              }
+          a=usage(compact); b=usage(baseline)
+          summaries=[(e.get('compaction_response') or {}).get('usage') or {} for e in events]
+          extra_prompt=sum(int(x.get('prompt_tokens') or 0) for x in summaries)
+          extra_completion=sum(int(x.get('completion_tokens') or 0) for x in summaries)
+          extra=extra_prompt+extra_completion
+          delta=(a['total']+extra)-b['total']
+          report=[
+              '# Django SWE-bench: measured context compaction analysis',
+              '',
+              'Model: `deepseek/deepseek-v4-flash-0731`. Instance: `django__django-15368`.',
+              'Both agent runs were executed in real Modal SWE-bench testbeds, used the same submit-task skill, and their patches passed the published Django tests.',
+              'The 6,000-token threshold is enabled only for the compacted condition; the baseline ran with no compaction.',
+              '',
+              '| Measured metric | 6,000-token compaction | No compaction |',
+              '|---|---:|---:|',
+              f"| ReAct action model calls | {a['calls']} | {b['calls']} |",
+              f"| Action prompt tokens | {a['prompt']} | {b['prompt']} |",
+              f"| Action completion tokens | {a['completion']} | {b['completion']} |",
+              f"| Action total tokens | {a['total']} | {b['total']} |",
+              f"| Context compaction calls | {len(events)} | 0 |",
+              f"| Extra summary prompt tokens | {extra_prompt} | 0 |",
+              f"| Extra summary completion tokens | {extra_completion} | 0 |",
+              f"| **All-in recorded model tokens** | **{a['total']+extra}** | **{b['total']}** |",
+              '',
+              f'All-in compacted minus baseline usage: **{delta:+d} tokens**.',
+              '',
+              '## Compaction audit',
+              '',
+          ]
+          for idx,e in enumerate(events,1):
+              report.append(f"- Summary {idx}: active prompt estimate {e['estimated_tokens_before']} → {e['estimated_tokens_after']} tokens.")
+          report += [
+              '',
+              '## Explanation and tradeoffs',
+              '',
+              'Compaction replaces older actions/observations with model-generated working memory, while preserving original instructions and the newest complete tool exchange. It reduces the repeated input history on later calls and can extend the agent’s usable context window.',
+              'The extra summarization model calls are not free: their prompt and completion tokens are included above. Summaries can lose useful specifics, and a poorly chosen summary can harm action quality. In shorter tasks, the summary cost may exceed its savings.',
+              'The observed run-to-run total also reflects stochastic differences in agent actions and number of steps: the compacted run used fewer action requests here. It is not a controlled identical-action cost comparison and should not be interpreted as proof of a general percentage saving.',
+              '',
+              '## Evidence',
+              '',
+              '- `artifacts/django__django-15368-trajectory.json` — compacted prompt/response/compaction audit.',
+              '- `artifacts/django__django-15368-baseline-trajectory.json` — full-context baseline transcript.',
+              '- Both matching patches passed the fresh published-image SWE-bench evaluation in GitHub Actions.',
+          ]
+          (root/'token-usage-analysis.md').write_text('\n'.join(report)+'\n')
+          print('Compacted action tokens:',a['total'],'compaction extra:',extra,'baseline:',b['total'])
+          print('All-in delta:',delta)
+          PY
+      - name: Commit and rebase safely over other agent workflow updates
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add artifacts/django__django-15368-baseline.patch artifacts/django__django-15368-baseline-trajectory.json artifacts/token-usage-analysis.md
+          git commit -m 'Save verified Django baseline and accurate all-in token report'
+          for attempt in 1 2 3 4; do
+            git fetch origin chatgpt/complete-agent-assignment
+            git rebase origin/chatgpt/complete-agent-assignment
+            if git push origin HEAD:chatgpt/complete-agent-assignment; then exit 0; fi
+            sleep 3
+          done
+          exit 1

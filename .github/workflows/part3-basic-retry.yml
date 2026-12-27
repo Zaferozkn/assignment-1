@@ -1,0 +1,92 @@
+name: Finish real basic chess game with GPT-OSS
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/part3-basic-retry.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  basic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: https://openrouter.ai/api/v1
+      OPENAI_MAX_RETRIES: '1'
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      MODAL_IMAGE_BUILDER_VERSION: '2025.06'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Prepare agent and verify CLI import
+        run: |
+          uv sync --all-groups --locked
+          uv run python -c 'from assignment.agent.chess_agent import ChessAgent; from assignment.cli import run_chess_agent'
+      - name: Guard remaining OpenRouter key limit
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          key=os.environ['OPENAI_API_KEY']
+          req=urllib.request.Request('https://openrouter.ai/api/v1/key',headers={'Authorization':'Bearer '+key})
+          with urllib.request.urlopen(req,timeout=20) as res:
+              data=json.load(res).get('data',{})
+          remaining=data.get('limit_remaining')
+          print('Remaining OpenRouter key limit, USD:',remaining)
+          if remaining is not None and float(remaining)<0.35:
+              raise SystemExit('Insufficient remaining API key limit')
+          PY
+      - name: Run a fresh GPT-OSS chess game to actual terminal state
+        id: play
+        continue-on-error: true
+        run: |
+          uv run assignment-play-chess \
+            --model openai/gpt-oss-120b \
+            --task tasks/chess-terminal-move \
+            --patch artifacts/fix.patch \
+            --step-limit 110 \
+            --compact-threshold-tokens 8000 \
+            --sandbox-timeout 1500 \
+            --trajectory artifacts/part3-trajectory.json \
+            --result artifacts/game-result.json
+      - name: Archive actual run independently of successful termination
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-basic-chess-gpt-oss
+          path: |
+            artifacts/part3-trajectory.json
+            artifacts/game-result.json
+          if-no-files-found: warn
+      - name: Require true game_over and commit only successful terminal result
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          state=json.loads(Path('artifacts/game-result.json').read_text())
+          trajectory=json.loads(Path('artifacts/part3-trajectory.json').read_text())
+          print('Final state:',state.get('status'),'game_over:',state.get('game_over'))
+          print('Model calls:',len(trajectory.get('responses',[])))
+          assert trajectory.get('responses'), 'No real model calls'
+          assert state.get('game_over') is True, 'No terminal game state; keep authentic partial run as Action artifact'
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add artifacts/part3-trajectory.json artifacts/game-result.json
+          git commit -m 'Save verified GPT-OSS basic chess game and real terminal state'
+          for attempt in 1 2 3; do
+            git fetch origin chatgpt/complete-agent-assignment
+            git rebase origin/chatgpt/complete-agent-assignment
+            if git push origin HEAD:chatgpt/complete-agent-assignment; then exit 0; fi
+          done
+          exit 1

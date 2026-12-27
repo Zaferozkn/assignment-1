@@ -1,0 +1,104 @@
+name: Final submission ZIP after independent GPT-OSS terminal game
+
+on:
+  push:
+    branches: [chatgpt/complete-agent-assignment]
+    paths: [.github/workflows/finalize-after-gpt-oss.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Monitor only the already-started terminal-game run
+        shell: bash
+        run: |
+          for n in $(seq 1 170); do
+            status=$(gh run view 52104841144 --repo Zaferozkn/assignment-1 --json status --jq .status)
+            echo "Game run status: $status"
+            if [[ "$status" == completed ]]; then exit 0; fi
+            sleep 12
+          done
+          echo "Game experiment still running; package not yet verified."
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: chatgpt/complete-agent-assignment
+          fetch-depth: 0
+      - name: Download game result into separate staging directory to avoid collision
+        shell: bash
+        run: |
+          mkdir -p staging/basic
+          gh run download 52104841144 --repo Zaferozkn/assignment-1 \
+            --name real-basic-chess-gpt-oss --dir staging/basic
+          test -s staging/basic/part3-trajectory.json
+          test -s staging/basic/game-result.json
+          cp staging/basic/part3-trajectory.json artifacts/part3-trajectory.json
+          cp staging/basic/game-result.json artifacts/game-result.json
+      - name: Verify actual model and terminal state
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path('artifacts')
+          game=json.loads((root/'game-result.json').read_text())
+          trace=json.loads((root/'part3-trajectory.json').read_text())
+          assert game.get('game_over') is True, 'Incomplete game; cannot claim success'
+          assert trace.get('responses'), 'No actual model decisions'
+          models={r.get('model') for r in trace['responses']}
+          print('Actual game models:',models)
+          assert any('gpt-oss-120b' in str(m) for m in models), 'Incorrect real model'
+          assert game.get('history') and len(game['history']) > 2, 'No live chess history'
+          print('Independent terminal game:',game.get('status'),'plies:',len(game['history']))
+          skill=json.loads((root/'part3-python-skill-trajectory.json').read_text())
+          calls=[c.get('function') or {} for r in skill.get('responses',[])
+                  for ch in r.get('choices',[]) for c in (ch.get('message',{}).get('tool_calls') or [])]
+          assert any(c.get('name')=='invoke_skill' for c in calls), 'Missing skill invocation'
+          assert any(c.get('name')=='run_python'
+                and 'simulate_move' in json.loads(c.get('arguments') or '{}').get('code','')
+                and 'play_move' in json.loads(c.get('arguments') or '{}').get('code','')
+                for c in calls), 'Missing combined Python simulated search and live move'
+          for stem in ['part3-legal-moves-deepseek','part3-no-legal-moves-deepseek',
+                       'part3-legal-moves-gpt-oss','part3-no-legal-moves-gpt-oss']:
+              d=json.loads((root/(stem+'.json')).read_text())
+              s=json.loads((root/(stem+'-result.json')).read_text())
+              assert d.get('responses') and isinstance(s.get('game_over'),bool), stem
+          PY
+      - name: Recompute real chess A/B report and check protected files
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0,'scripts')
+          from run_chess_experiments import report
+          assert report()
+          PY
+          git fetch origin main
+          if git diff --name-only origin/main...HEAD | grep -E '^(tests/|tasks/|chess_app/)'; then
+            echo 'Forbidden changes found'; exit 1
+          fi
+      - name: Build strictly validated assignment ZIP
+        run: |
+          python scripts/package_submission.py --output assignment-1-submission.zip
+          python - <<'PY'
+          import zipfile, os
+          with zipfile.ZipFile('assignment-1-submission.zip') as z:
+              entries=z.namelist()
+              assert len(entries)==len(set(entries))
+              assert len([x for x in entries if x.startswith('artifacts/')])==17
+              assert 'AI_USAGE.md' in entries
+              assert all(x.startswith(('artifacts/','src/assignment/agent/')) or x=='AI_USAGE.md' for x in entries)
+              print('Verified final ZIP:',len(entries),'files;',os.path.getsize('assignment-1-submission.zip'),'bytes')
+          PY
+      - name: Attach user-downloadable verified ZIP to Actions run
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-assignment-1-final-zip
+          path: assignment-1-submission.zip
+          retention-days: 30
+          if-no-files-found: error
